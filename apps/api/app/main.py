@@ -11,13 +11,16 @@ on the first request.
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
+import psycopg
+from psycopg_pool import ConnectionPool, PoolTimeout
 
 from app.config import getSettings
 from app.db import closeConnectionPool, getConnectionPool
 from app.routers import analyze
 from app.scoring.engine import getScoringConfig
+from app.security.rateLimit import enforceRateLimit
 from app.services.marketRents import getMarketRentProvider
 
 
@@ -68,6 +71,31 @@ def createApp() -> FastAPI:
     def checkHealth() -> dict[str, str]:
         """Used by Cloud Run and uptime checks to confirm the server is alive."""
         return {"status": "ok"}
+
+    @newApp.get("/health/database", tags=["system"], dependencies=[Depends(enforceRateLimit)])
+    def checkDatabaseHealth(
+        connectionPool: ConnectionPool | None = Depends(getConnectionPool),
+    ) -> dict[str, str]:
+        """
+        Confirms the API can run a real query against the database.
+
+        A scheduled GitHub Actions job (.github/workflows/keepAlive.yml)
+        calls this every few hours. Supabase's free plan pauses a project
+        after about a week with too little database activity, and this
+        query counts as activity. The query is a cheap existence check on
+        an indexed table, and error details are never returned, so the
+        endpoint reveals nothing about the data or the database setup.
+        """
+        if connectionPool is None:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Database is not enabled.")
+        try:
+            with connectionPool.connection() as connection:
+                connection.execute("select exists (select 1 from public.listings)").fetchone()
+        except (psycopg.Error, PoolTimeout):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Database is unreachable."
+            ) from None
+        return {"status": "ok", "database": "reachable"}
 
     newApp.include_router(analyze.router)
     return newApp
