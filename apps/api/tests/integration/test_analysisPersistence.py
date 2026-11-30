@@ -211,3 +211,11 @@ def testCopiedDescriptionAtDifferentAddressIsFlagged():
     # penalized just because someone else copied their text afterward
     repostBody = client.post("/analyze", json=original).json()
     assert "DESCRIPTION_REUSED_ELSEWHERE" not in signalCodes(repostBody)
+
+
+def testDatabaseHealthRunsARealQueryAsTheApiRole():
+    # The keep-alive job depends on this query working with scam_api's
+    # limited permissions.
+    response = client.get("/health/database")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "database": "reachable"}

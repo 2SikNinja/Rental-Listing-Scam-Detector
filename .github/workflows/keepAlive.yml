@@ -1,0 +1,52 @@
+# =====================================================================
+# Database keep-alive
+#
+# Supabase's free plan pauses a project after about a week with too
+# little database activity. Every 6 hours this job calls the live API's
+# /health/database endpoint, which runs one cheap read query as the
+# API's own least-privilege role. That keeps the database awake.
+#
+# It needs no secrets: the endpoint is public, rate-limited, and returns
+# only "reachable" or "unreachable".
+#
+# If the database is paused or unreachable, the job fails, and GitHub
+# emails the repository owner about the failed run.
+#
+# Note: GitHub turns off scheduled workflows in a repository with no
+# activity for 60 days, and emails a warning first. Re-enable it from the
+# Actions tab if that happens.
+# =====================================================================
+
+name: Database keep-alive
+
+on:
+  schedule:
+    # Every 6 hours at 23 minutes past. Off the hour, because GitHub
+    # delays jobs scheduled at :00 when many run at once.
+    - cron: "23 */6 * * *"
+  workflow_dispatch: # also allows a manual run from the Actions tab
+
+permissions:
+  contents: read
+
+concurrency:
+  group: keep-alive
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    name: Query the database through the API
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      API_BASE_URL: https://rental-scam-api-6c7smtdz4q-uw.a.run.app
+    steps:
+      - name: Call /health/database
+        # Retries cover a Cloud Run cold start or a brief network hiccup.
+        # --fail makes curl exit with an error on a 4xx or 5xx response.
+        run: |
+          curl --silent --show-error --fail \
+            --retry 3 --retry-delay 20 --retry-all-errors \
+            --max-time 60 \
+            "$API_BASE_URL/health/database"
+          echo
